@@ -94,7 +94,12 @@ func runLogin(cmd *cobra.Command, server, email, defaultScheme string) error {
 		return fmt.Errorf("server '%s' did not return a session", baseURL)
 	}
 
-	if err := saveConfig(config{Server: baseURL, Email: email, SessionID: resp.SessionID}); err != nil {
+	// Settings are kept across sign-in, so only the session fields are replaced.
+	settings, err := readConfig()
+	if err != nil {
+		return err
+	}
+	if err := saveConfig(config{Server: baseURL, Email: email, SessionID: resp.SessionID, DownloadDir: settings.DownloadDir}); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Signed in as %s to %s\n", email, baseURL)

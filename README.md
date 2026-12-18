@@ -50,8 +50,15 @@ avenue-cli download
 avenue-cli download Photos/2026/scan.pdf
 avenue-cli download Photos/2026/scan.pdf -o ~/Downloads/scan.pdf
 
-# Sign out. This ends the session on the server and deletes the local copy.
+# Sign out. This ends the session on the server and clears the local session.
+# Settings are kept.
 avenue-cli logout
+
+# Save downloads without --output to a directory. It must exist. Unset, or an
+# empty value, means the current directory.
+avenue-cli config set download-dir ~/Downloads
+avenue-cli config get download-dir
+avenue-cli config set download-dir ""
 ```
 
 `login` saves the server URL, the email, and a session token to

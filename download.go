@@ -100,7 +100,7 @@ func runDownload(cmd *cobra.Command, remotePath, output string, policy onExistin
 	if err != nil {
 		return err
 	}
-	return saveFile(cmd, c, h, file, output, policy)
+	return saveFile(cmd, c, h, file, output, policy, cfg.DownloadDir)
 }
 
 // runDownloadBrowse lets the user pick the file to download from a browser.
@@ -122,21 +122,21 @@ func runDownloadBrowse(cmd *cobra.Command, output string, policy onExisting) err
 	if err != nil {
 		return err
 	}
-	return saveFile(cmd, c, h, sdk.File{UUID: item.UUID, Name: item.Name, FileSize: item.FileSize, Checksum: item.Checksum}, output, policy)
+	return saveFile(cmd, c, h, sdk.File{UUID: item.UUID, Name: item.Name, FileSize: item.FileSize, Checksum: item.Checksum}, output, policy, cfg.DownloadDir)
 }
 
-// saveFile downloads file to output, or to its own name in the current
-// directory when output is "", and reports the name it was saved under. A
-// terminal on stderr shows the percentage downloaded. Ctrl+C or SIGTERM cancels
-// the download.
-func saveFile(cmd *cobra.Command, c *sdk.Client, h http.Header, file sdk.File, output string, policy onExisting) error {
+// saveFile downloads file to output. When output is "", the file is saved under
+// its own name in dir, or the current directory when dir is "". It reports the
+// name the file was saved under. A terminal on stderr shows the percentage
+// downloaded. Ctrl+C or SIGTERM cancels the download.
+func saveFile(cmd *cobra.Command, c *sdk.Client, h http.Header, file sdk.File, output string, policy onExisting, dir string) error {
 	dest := output
 	if dest == "" {
-		var err error
-		dest, err = defaultDownloadName(file.Name)
+		name, err := defaultDownloadName(file.Name)
 		if err != nil {
 			return err
 		}
+		dest = filepath.Join(dir, name)
 	}
 
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)

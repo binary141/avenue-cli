@@ -36,7 +36,11 @@ func runLogout(cmd *cobra.Command, _ []string) error {
 	if _, err := sdk.NewClient(cfg.Server).Logout(authHeader(cfg.SessionID)); err != nil {
 		logger.Warnf("server did not end session for '%s': %v", cfg.Server, err)
 	}
-	if err := deleteConfig(); err != nil {
+	// Only the session is cleared, so settings such as the download directory
+	// survive signing out.
+	cfg.Email = ""
+	cfg.SessionID = ""
+	if err := saveConfig(cfg); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Signed out.")

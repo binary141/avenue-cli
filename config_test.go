@@ -62,19 +62,3 @@ func TestLoadConfigWithoutSessionIsNotLoggedIn(t *testing.T) {
 		t.Fatalf("loadConfig() error = %v, want errNotLoggedIn", err)
 	}
 }
-
-func TestDeleteConfigIsIdempotent(t *testing.T) {
-	isolateConfigDir(t)
-
-	if err := saveConfig(config{Server: "https://avenue.example.com", SessionID: "s"}); err != nil {
-		t.Fatalf("saveConfig: %v", err)
-	}
-	for i := range 2 {
-		if err := deleteConfig(); err != nil {
-			t.Fatalf("deleteConfig call %d: %v", i+1, err)
-		}
-	}
-	if _, err := loadConfig(); !errors.Is(err, errNotLoggedIn) {
-		t.Fatalf("after delete, loadConfig() error = %v, want errNotLoggedIn", err)
-	}
-}
