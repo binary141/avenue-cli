@@ -20,6 +20,6 @@ func newRootCmd() *cobra.Command {
 		Short:        "Command-line client for Avenue file storage",
 		SilenceUsage: true,
 	}
-	root.AddCommand(newLoginCmd(), newLogoutCmd(), newUploadCmd())
+	root.AddCommand(newLoginCmd(), newLogoutCmd(), newUploadCmd(), newDownloadCmd())
 	return root
 }

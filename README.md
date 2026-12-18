@@ -35,8 +35,20 @@ avenue-cli login --server avenue.example.com --email you@example.com
 # For a server that only speaks http, add --http.
 avenue-cli login --server localhost:8080 --http
 
-# Upload one or more files to the root folder.
+# Upload one or more files. On a terminal, pick the folder from a browser.
 avenue-cli upload report.pdf photo.jpg
+
+# Upload into a folder by path, e.g. Photos/2026.
+avenue-cli upload --folder Photos/2026 scan.pdf
+
+# Download a file by browsing folders on a terminal. Enter a number to open a
+# folder or download a file, ".." to go up, "q" to cancel.
+avenue-cli download
+
+# Or download one file by its path. It is saved under its own name in the current
+# directory, or to the path given with -o.
+avenue-cli download Photos/2026/scan.pdf
+avenue-cli download Photos/2026/scan.pdf -o ~/Downloads/scan.pdf
 
 # Sign out. This ends the session on the server and deletes the local copy.
 avenue-cli logout
@@ -47,8 +59,11 @@ avenue-cli logout
 by default). The file is created with mode `0600`. The password is never
 written to disk.
 
-If the session expires or is revoked, `upload` stops and asks you to run
-`login` again.
+On a terminal, `upload` and `download` show the percentage of each transfer on
+stderr. Output that isn't a terminal, such as a pipe, has no progress lines.
+
+If the session expires or is revoked, `upload` and `download` stop and ask you to
+run `login` again. `download` never overwrites an existing local file.
 
 ## Test
 

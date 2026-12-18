@@ -24,7 +24,7 @@ type folderTree struct {
 }
 
 func (ft *folderTree) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet || r.URL.Query().Get("type") != sdk.FolderItemTypeFolder {
+	if r.Method != http.MethodGet {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -34,7 +34,15 @@ func (ft *folderTree) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil || page < 1 {
 		page = 1
 	}
-	items := ft.children[strings.TrimPrefix(r.URL.Path, "/v1/folder/list/")]
+	// Like the server, an empty type lists folders and files, and "folder" or
+	// "file" lists only that kind.
+	itemType := r.URL.Query().Get("type")
+	var items []sdk.FolderItem
+	for _, item := range ft.children[strings.TrimPrefix(r.URL.Path, "/v1/folder/list/")] {
+		if itemType == "" || item.Type == itemType {
+			items = append(items, item)
+		}
+	}
 	start := (page - 1) * pageLimit
 	var pageItems []sdk.FolderItem
 	if start < len(items) {
@@ -87,9 +95,9 @@ func TestListSubfoldersFollowsPages(t *testing.T) {
 	srv, _ := newFolderServer(t)
 	c := sdk.NewClient(srv.URL)
 
-	got, err := listSubfolders(c, http.Header{}, "")
+	got, err := listItems(c, http.Header{}, "", sdk.FolderItemTypeFolder)
 	if err != nil {
-		t.Fatalf("listSubfolders: %v", err)
+		t.Fatalf("listItems: %v", err)
 	}
 	if len(got) != 2 || got[0].Name != "Photos" || got[1].Name != "Receipts" {
 		t.Errorf("root folders = %+v, want Photos and Receipts across two pages", got)
@@ -253,7 +261,7 @@ func TestBrowsedFolderIsUploadDestination(t *testing.T) {
 	if err != nil {
 		t.Fatalf("browseFolder: %v", err)
 	}
-	if _, err := uploadFile(c, h, path, parent); err != nil {
+	if _, err := uploadFile(c, h, path, parent, &out, false); err != nil {
 		t.Fatalf("uploadFile: %v", err)
 	}
 	if fake.parent == nil || *fake.parent != "p1a" {

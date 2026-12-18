@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -26,29 +28,43 @@ type folderRef struct {
 	Name string
 }
 
-// listSubfolders returns every subfolder of folderID, sorted by name. An empty
-// folderID is the root folder. The server pages its listing, so this keeps
-// requesting pages until it has read the total the server reports.
-func listSubfolders(c *sdk.Client, h http.Header, folderID string) ([]sdk.FolderItem, error) {
-	var folders []sdk.FolderItem
+// listItems returns the items of folderID, an empty ID being the root folder.
+// itemType is sdk.FolderItemTypeFolder or sdk.FolderItemTypeFile to list only
+// one kind, or "" for both. Folders come first, each group in name order. The
+// server pages its listing, so this keeps requesting pages until it has read
+// the total the server reports.
+func listItems(c *sdk.Client, h http.Header, folderID, itemType string) ([]sdk.FolderItem, error) {
+	var items []sdk.FolderItem
 	for page := 1; ; page++ {
 		resp, err := c.ListFolderContents(h, folderID, sdk.ListOptions{
 			Page:   page,
 			Sort:   sdk.SortAsc,
 			SortBy: sdk.SortByName,
-			Type:   sdk.FolderItemTypeFolder,
+			Type:   itemType,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("unable to list folders: %w", err)
+			return nil, fmt.Errorf("unable to list folder contents: %w", err)
 		}
-		folders = append(folders, resp.Items...)
+		items = append(items, resp.Items...)
 		// Stop when the page size is unknown, a page came back empty, or the
 		// pages so far cover the total. The empty-page check keeps a server
 		// that reports a wrong total from looping forever.
 		if resp.Limit <= 0 || len(resp.Items) == 0 || page*resp.Limit >= resp.Total {
-			return folders, nil
+			break
 		}
 	}
+	slices.SortStableFunc(items, func(a, b sdk.FolderItem) int {
+		return cmp.Compare(folderRank(a), folderRank(b))
+	})
+	return items, nil
+}
+
+// folderRank sorts folders before files.
+func folderRank(item sdk.FolderItem) int {
+	if item.Type == sdk.FolderItemTypeFolder {
+		return 0
+	}
+	return 1
 }
 
 // resolveFolderPath returns the UUID of the folder at path, a slash-separated
@@ -61,7 +77,7 @@ func resolveFolderPath(c *sdk.Client, h http.Header, path string) (string, error
 		if name == "" {
 			continue
 		}
-		folders, err := listSubfolders(c, h, folderID)
+		folders, err := listItems(c, h, folderID, sdk.FolderItemTypeFolder)
 		if err != nil {
 			return "", err
 		}
@@ -92,7 +108,7 @@ func browseFolder(c *sdk.Client, h http.Header, p prompter) (string, error) {
 	trail := []folderRef{{}} // starts at the root; the last entry is the current folder
 	for {
 		here := trail[len(trail)-1]
-		folders, err := listSubfolders(c, h, here.ID)
+		folders, err := listItems(c, h, here.ID, sdk.FolderItemTypeFolder)
 		if err != nil {
 			return "", err
 		}

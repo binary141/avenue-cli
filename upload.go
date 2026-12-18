@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,6 +17,11 @@ import (
 // saved session, so no later upload in the same run can succeed either.
 var errSessionExpired = errors.New("the saved session is no longer valid: run 'avenue-cli login' again")
 
+// uploadChunkSize is the size of each upload request. It is smaller than the
+// SDK's default so the percentage moves steadily on modest files. The server
+// accepts any chunk size.
+const uploadChunkSize = 1 << 20
+
 func newUploadCmd() *cobra.Command {
 	var folderPath string
 
@@ -23,7 +29,8 @@ func newUploadCmd() *cobra.Command {
 		Use:   "upload <file>...",
 		Short: "Upload files to a folder, the root folder by default",
 		Long: `Upload one or more files to a folder of the signed-in account. Each file keeps
-its base name. Files are uploaded in chunks, so large files are supported.
+its base name. Files are uploaded in chunks, so large files are supported, and a
+terminal shows the percentage of each file sent.
 Directories and other non-regular files are not uploaded.
 
 Pick the destination with --folder, a slash-separated path of folder names such
@@ -56,9 +63,10 @@ func runUpload(cmd *cobra.Command, folderPath string, paths []string) error {
 		return err
 	}
 
+	showProgress := terminalWriter(cmd.ErrOrStderr())
 	failed := 0
 	for _, p := range paths {
-		f, err := uploadFile(c, h, p, parent)
+		f, err := uploadFile(c, h, p, parent, cmd.ErrOrStderr(), showProgress)
 		if isUnauthorized(err) {
 			return errSessionExpired
 		}
@@ -77,8 +85,9 @@ func runUpload(cmd *cobra.Command, folderPath string, paths []string) error {
 }
 
 // uploadFile sends the file at path into the folder parent, a folder UUID, or
-// "" for the root folder. The server records it under its base name.
-func uploadFile(c *sdk.Client, h http.Header, path, parent string) (sdk.File, error) {
+// "" for the root folder. The server records it under its base name. When
+// showProgress is true, the percentage sent is drawn to out.
+func uploadFile(c *sdk.Client, h http.Header, path, parent string, out io.Writer, showProgress bool) (sdk.File, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return sdk.File{}, err
@@ -93,5 +102,32 @@ func uploadFile(c *sdk.Client, h http.Header, path, parent string) (sdk.File, er
 		return sdk.File{}, errors.New("not a regular file")
 	}
 
-	return c.UploadFileChunked(h, filepath.Base(path), f, info.Size(), parent)
+	name := filepath.Base(path)
+	prog := newProgress(out, "uploading "+name, info.Size(), showProgress)
+	uploaded, err := uploadInChunks(c, h, name, f, info.Size(), parent, prog)
+	prog.finish(err == nil)
+	return uploaded, err
+}
+
+// uploadInChunks sends data in uploadChunkSize pieces, as the SDK's
+// UploadFileChunked does, and reports each piece to prog.
+func uploadInChunks(c *sdk.Client, h http.Header, name string, data io.ReaderAt, size int64, parent string, prog *progress) (sdk.File, error) {
+	session, err := c.InitUpload(h, sdk.InitUploadRequest{Name: name, Size: size, Parent: parent})
+	if err != nil {
+		return sdk.File{}, err
+	}
+
+	for session.BytesReceived < size {
+		start := session.BytesReceived
+		end := min(start+uploadChunkSize, size)
+		session, err = c.UploadChunk(h, session.UploadID, start, end, size, io.NewSectionReader(data, start, end-start))
+		if err != nil {
+			return sdk.File{}, err
+		}
+		if session.BytesReceived == start {
+			return sdk.File{}, fmt.Errorf("chunk at offset %d was not accepted", start)
+		}
+		prog.set(session.BytesReceived)
+	}
+	return c.CompleteUpload(h, session.UploadID)
 }
