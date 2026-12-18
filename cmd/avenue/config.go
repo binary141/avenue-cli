@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	configDirName  = "avenue-cli"
+	configDirName  = "avenue"
 	configFileName = "config.json"
 	// The file holds a session token that grants access to the account, so
 	// only the owner may read it.
@@ -23,7 +23,7 @@ const (
 
 // errNotLoggedIn is returned when no saved session exists. Commands that need
 // one should tell the user to run `login`.
-var errNotLoggedIn = errors.New("not signed in: run 'avenue-cli login' first")
+var errNotLoggedIn = errors.New("not signed in: run 'avenue login' first")
 
 // config is the state the CLI saves: the session that `login` creates, plus
 // settings. It holds the session token, never the password. DownloadDir is a

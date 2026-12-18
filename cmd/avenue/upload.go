@@ -15,7 +15,7 @@ import (
 
 // errSessionExpired tells the user to sign in again. The server rejected the
 // saved session, so no later upload in the same run can succeed either.
-var errSessionExpired = errors.New("the saved session is no longer valid: run 'avenue-cli login' again")
+var errSessionExpired = errors.New("the saved session is no longer valid: run 'avenue login' again")
 
 // uploadChunkSize is the size of each upload request. It is smaller than the
 // SDK's default so the percentage moves steadily on modest files. The server

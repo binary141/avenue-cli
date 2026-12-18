@@ -1,4 +1,4 @@
-// Command avenue-cli is a command-line client for the Avenue file service.
+// Command avenue is a command-line client for the Avenue file service.
 package main
 
 import (
@@ -16,7 +16,7 @@ func main() {
 
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
-		Use:          "avenue-cli",
+		Use:          "avenue",
 		Short:        "Command-line client for Avenue file storage",
 		SilenceUsage: true,
 	}
