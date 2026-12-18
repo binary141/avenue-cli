@@ -85,7 +85,7 @@ func TestDownloadCancelledLeavesNothing(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	err := downloadFile(ctx, sdk.NewClient(srv.URL), authHeader("abc"), file, dest, false, newProgress(os.Stderr, "", file.FileSize, false))
+	_, err := downloadFile(ctx, sdk.NewClient(srv.URL), authHeader("abc"), file, dest, renameOnExisting, newProgress(os.Stderr, "", file.FileSize, false))
 	if err == nil || !strings.Contains(err.Error(), "cancelled") {
 		t.Fatalf("downloadFile error = %v, want a cancelled error", err)
 	}
@@ -112,4 +112,71 @@ func TestDefaultDownloadNameStripsBackslashPaths(t *testing.T) {
 			t.Errorf("defaultDownloadName(%q) = %q, %v; want %q", tt.in, got, err, tt.want)
 		}
 	}
+}
+
+func TestDownloadRenamesWhenDestinationExists(t *testing.T) {
+	srv, _ := newDownloadServer(t)
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "scan.pdf")
+	if err := os.WriteFile(dest, []byte("keep me"), 0o600); err != nil {
+		t.Fatalf("write existing file: %v", err)
+	}
+
+	out, err := runCLI(t, srv.URL, "download", "Photos/2026/scan.pdf", "-o", dest)
+	if err != nil {
+		t.Fatalf("download: %v", err)
+	}
+	assertFileContent(t, dest, "keep me")
+	assertFileContent(t, filepath.Join(dir, "scan (1).pdf"), "pdf-bytes")
+	if want := "downloaded " + filepath.Join(dir, "scan (1).pdf") + " (9 bytes)"; !strings.Contains(out, want) {
+		t.Errorf("stdout = %q, want %q", out, want)
+	}
+}
+
+func TestDownloadRenameSkipsTakenNumbers(t *testing.T) {
+	srv, _ := newDownloadServer(t)
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "notes.txt")
+	for _, name := range []string{"notes.txt", "notes (1).txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("taken"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+
+	if _, err := runCLI(t, srv.URL, "download", "notes.txt", "-o", dest); err != nil {
+		t.Fatalf("download: %v", err)
+	}
+	assertFileContent(t, filepath.Join(dir, "notes (2).txt"), "hello notes")
+}
+
+func TestNumberedPath(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		dest string
+		want string
+	}{
+		{dest: "scan.pdf", want: "scan (1).pdf"},
+		{dest: filepath.Join("out", "archive.tar.gz"), want: filepath.Join("out", "archive.tar (1).gz")},
+		{dest: "README", want: "README (1)"},
+		{dest: ".bashrc", want: ".bashrc (1)"},
+	}
+	for _, tt := range tests {
+		if got := numberedPath(tt.dest, 1); got != tt.want {
+			t.Errorf("numberedPath(%q, 1) = %q, want %q", tt.dest, got, tt.want)
+		}
+	}
+}
+
+func TestDownloadForceWinsOverNoRename(t *testing.T) {
+	srv, _ := newDownloadServer(t)
+	dest := filepath.Join(t.TempDir(), "scan.pdf")
+	if err := os.WriteFile(dest, []byte("old copy"), 0o600); err != nil {
+		t.Fatalf("write existing file: %v", err)
+	}
+
+	if _, err := runCLI(t, srv.URL, "download", "Photos/2026/scan.pdf", "-o", dest, "--force", "--no-rename"); err != nil {
+		t.Fatalf("download: %v", err)
+	}
+	assertFileContent(t, dest, "pdf-bytes")
 }

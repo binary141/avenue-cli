@@ -60,7 +60,7 @@ func TestBrowseDownloadPicksFileInNestedFolder(t *testing.T) {
 
 	dest := filepath.Join(t.TempDir(), item.Name)
 	file := sdk.File{UUID: item.UUID, Name: item.Name, FileSize: item.FileSize}
-	if err := downloadFile(t.Context(), c, h, file, dest, false, newProgress(&out, "", file.FileSize, false)); err != nil {
+	if _, err := downloadFile(t.Context(), c, h, file, dest, renameOnExisting, newProgress(&out, "", file.FileSize, false)); err != nil {
 		t.Fatalf("downloadFile: %v", err)
 	}
 	assertFileContent(t, dest, "pdf-bytes")

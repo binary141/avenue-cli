@@ -161,7 +161,7 @@ func TestDownloadRefusesToOverwrite(t *testing.T) {
 		t.Fatalf("write existing file: %v", err)
 	}
 
-	_, err := runCLI(t, srv.URL, "download", "notes.txt", "-o", dest)
+	_, err := runCLI(t, srv.URL, "download", "notes.txt", "-o", dest, "--no-rename")
 	if err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("download error = %v, want an already-exists error", err)
 	}

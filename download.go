@@ -26,9 +26,27 @@ import (
 // user's own data, so only the owner can read them.
 const downloadFileMode = 0o600
 
+// maxRenameSuffix is the highest " (n)" number tried for a download that would
+// overwrite an existing file. It bounds the search, so a folder full of copies
+// can't make a download loop forever.
+const maxRenameSuffix = 999
+
+// onExisting says what a download does when its destination already exists.
+type onExisting int
+
+const (
+	// renameOnExisting saves under a numbered name such as "scan (1).pdf". It is
+	// the default.
+	renameOnExisting onExisting = iota
+	// refuseOnExisting fails and leaves the existing file alone (--no-rename).
+	refuseOnExisting
+	// replaceOnExisting overwrites the existing file (--force).
+	replaceOnExisting
+)
+
 func newDownloadCmd() *cobra.Command {
 	var output string
-	var force bool
+	var force, noRename bool
 
 	cmd := &cobra.Command{
 		Use:   "download [path]",
@@ -39,24 +57,35 @@ a file browser: enter a number to open a folder or download a file, ".." to go
 up, and "q" to cancel. The file is saved in the current directory under its own
 name unless --output is given.
 
-An existing local file is never overwritten unless --force is given. The download
-is written to a hidden ".name.part" file and renamed into place only once it has
-the recorded size and checksum, so an interrupted download never looks finished.
-Ctrl+C removes the partial file.`,
+If the local file already exists, the download is saved under a numbered name,
+such as "scan (1).pdf", the way file managers name copies. Use --no-rename to
+fail instead, or --force to replace the existing file. The download is written to
+a hidden ".name.part" file and moved into place only once it has the recorded
+size and checksum, so an interrupted download never looks finished. Ctrl+C
+removes the partial file.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if len(args) == 0 {
-				return runDownloadBrowse(cmd, output, force)
+			// --force takes precedence over --no-rename when both are given.
+			policy := renameOnExisting
+			if noRename {
+				policy = refuseOnExisting
 			}
-			return runDownload(cmd, args[0], output, force)
+			if force {
+				policy = replaceOnExisting
+			}
+			if len(args) == 0 {
+				return runDownloadBrowse(cmd, output, policy)
+			}
+			return runDownload(cmd, args[0], output, policy)
 		},
 	}
 	cmd.Flags().StringVarP(&output, "output", "o", "", "local path to write the file to (default: the file's name in the current directory)")
 	cmd.Flags().BoolVar(&force, "force", false, "replace the local file if it already exists")
+	cmd.Flags().BoolVar(&noRename, "no-rename", false, "fail if the local file already exists, instead of saving under a numbered name")
 	return cmd
 }
 
-func runDownload(cmd *cobra.Command, remotePath, output string, force bool) error {
+func runDownload(cmd *cobra.Command, remotePath, output string, policy onExisting) error {
 	cfg, err := loadConfig()
 	if err != nil {
 		return err
@@ -71,11 +100,11 @@ func runDownload(cmd *cobra.Command, remotePath, output string, force bool) erro
 	if err != nil {
 		return err
 	}
-	return saveFile(cmd, c, h, file, output, force)
+	return saveFile(cmd, c, h, file, output, policy)
 }
 
 // runDownloadBrowse lets the user pick the file to download from a browser.
-func runDownloadBrowse(cmd *cobra.Command, output string, force bool) error {
+func runDownloadBrowse(cmd *cobra.Command, output string, policy onExisting) error {
 	if terminalFile(cmd.InOrStdin()) == nil {
 		return errors.New("give the path of a file to download, such as Photos/2026/scan.pdf; the browser needs a terminal")
 	}
@@ -93,13 +122,14 @@ func runDownloadBrowse(cmd *cobra.Command, output string, force bool) error {
 	if err != nil {
 		return err
 	}
-	return saveFile(cmd, c, h, sdk.File{UUID: item.UUID, Name: item.Name, FileSize: item.FileSize, Checksum: item.Checksum}, output, force)
+	return saveFile(cmd, c, h, sdk.File{UUID: item.UUID, Name: item.Name, FileSize: item.FileSize, Checksum: item.Checksum}, output, policy)
 }
 
 // saveFile downloads file to output, or to its own name in the current
-// directory when output is "", and reports the result. A terminal on stderr
-// shows the percentage downloaded. Ctrl+C or SIGTERM cancels the download.
-func saveFile(cmd *cobra.Command, c *sdk.Client, h http.Header, file sdk.File, output string, force bool) error {
+// directory when output is "", and reports the name it was saved under. A
+// terminal on stderr shows the percentage downloaded. Ctrl+C or SIGTERM cancels
+// the download.
+func saveFile(cmd *cobra.Command, c *sdk.Client, h http.Header, file sdk.File, output string, policy onExisting) error {
 	dest := output
 	if dest == "" {
 		var err error
@@ -113,7 +143,7 @@ func saveFile(cmd *cobra.Command, c *sdk.Client, h http.Header, file sdk.File, o
 	defer stop()
 
 	prog := newProgress(cmd.ErrOrStderr(), "downloading "+file.Name, file.FileSize, terminalWriter(cmd.ErrOrStderr()))
-	err := downloadFile(ctx, c, h, file, dest, force, prog)
+	saved, err := downloadFile(ctx, c, h, file, dest, policy, prog)
 	prog.finish(err == nil)
 	if isUnauthorized(err) {
 		return errSessionExpired
@@ -121,7 +151,7 @@ func saveFile(cmd *cobra.Command, c *sdk.Client, h http.Header, file sdk.File, o
 		return err
 	}
 
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "downloaded %s (%d bytes)\n", dest, file.FileSize)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "downloaded %s (%d bytes)\n", saved, file.FileSize)
 	return nil
 }
 
@@ -173,69 +203,113 @@ func defaultDownloadName(serverName string) (string, error) {
 	return name, nil
 }
 
-// partialPath is the hidden file a download is written to before it is renamed
+// partialPath is the hidden file a download is written to before it is moved
 // to dest, so an interrupted download never looks finished.
 func partialPath(dest string) string {
 	return filepath.Join(filepath.Dir(dest), "."+filepath.Base(dest)+".part")
 }
 
-// downloadFile saves file to dest, counting the bytes into prog. The content is
-// written to partialPath(dest) first and renamed to dest only once it is
-// complete and verified, so dest never holds a partial or corrupt download.
-// Without force, an existing dest is kept. A failed or cancelled download
-// removes its partial file.
-func downloadFile(ctx context.Context, c *sdk.Client, h http.Header, file sdk.File, dest string, force bool, prog *progress) (err error) {
-	if !force {
+// numberedPath returns dest with " (n)" added before its extension, the way
+// file managers name copies: "scan.pdf" becomes "scan (1).pdf".
+func numberedPath(dest string, n int) string {
+	base := filepath.Base(dest)
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	if stem == "" {
+		// A name like ".bashrc" has no stem, so its leading dot is part of the name.
+		stem, ext = ext, ""
+	}
+	return filepath.Join(filepath.Dir(dest), fmt.Sprintf("%s (%d)%s", stem, n, ext))
+}
+
+// errAlreadyExists is the error for a download that would replace a local file
+// and was not allowed to.
+func errAlreadyExists(dest string) error {
+	return fmt.Errorf("'%s' already exists: drop --no-rename to save under a numbered name, or pass --force to replace it", dest)
+}
+
+// downloadFile saves file under dest and returns the name it was saved under,
+// which differs from dest when policy renames an existing file. The content is
+// written to partialPath(dest) first and moved into place only once it is
+// complete and verified, so no saved file is ever partial or corrupt. A failed
+// or cancelled download removes its partial file.
+func downloadFile(ctx context.Context, c *sdk.Client, h http.Header, file sdk.File, dest string, policy onExisting, prog *progress) (string, error) {
+	// Checked before downloading, so a refused download doesn't transfer anything.
+	// placeDownload checks again, since the file may appear in the meantime.
+	if policy == refuseOnExisting {
 		if _, statErr := os.Stat(dest); statErr == nil {
-			return fmt.Errorf("'%s' already exists: choose another name with --output, or pass --force to replace it", dest)
+			return "", errAlreadyExists(dest)
 		}
 	}
 
 	part := partialPath(dest)
 	out, err := os.OpenFile(part, os.O_WRONLY|os.O_CREATE|os.O_EXCL, downloadFileMode)
 	if errors.Is(err, fs.ErrExist) {
-		return fmt.Errorf("a partial download is already at '%s' from an earlier run: remove it to download again", part)
+		return "", fmt.Errorf("a partial download is already at '%s' from an earlier run: remove it to download again", part)
 	}
 	if err != nil {
-		return fmt.Errorf("unable to create '%s': %w", part, err)
+		return "", fmt.Errorf("unable to create '%s': %w", part, err)
 	}
-	defer func() {
-		if err != nil {
-			// A second Close after a failed one only reports an error, and the
-			// file is removed either way.
-			_ = out.Close()
-			_ = os.Remove(part)
-		}
-	}()
 
+	saved, err := writeAndPlace(ctx, c, h, file, out, part, dest, policy, prog)
+	if err != nil {
+		// A second Close after a failed one only reports an error, and the
+		// file is removed either way.
+		_ = out.Close()
+		_ = os.Remove(part)
+		return "", err
+	}
+	return saved, nil
+}
+
+// writeAndPlace streams file into out, makes it durable, and moves it from part
+// to its final name. It takes ownership of out and closes it.
+func writeAndPlace(ctx context.Context, c *sdk.Client, h http.Header, file sdk.File, out *os.File, part, dest string, policy onExisting, prog *progress) (string, error) {
 	if err := streamToFile(ctx, c, h, file, out, prog); err != nil {
-		return err
+		return "", err
 	}
 	if err := out.Sync(); err != nil {
-		return fmt.Errorf("unable to save '%s': %w", part, err)
+		return "", fmt.Errorf("unable to save '%s': %w", part, err)
 	}
 	if err := out.Close(); err != nil {
-		return fmt.Errorf("unable to save '%s': %w", part, err)
+		return "", fmt.Errorf("unable to save '%s': %w", part, err)
+	}
+	return placeDownload(part, dest, policy)
+}
+
+// placeDownload moves the finished partial file at part to a free name for dest
+// and returns that name. Under replaceOnExisting, dest is overwritten.
+func placeDownload(part, dest string, policy onExisting) (string, error) {
+	if policy == replaceOnExisting {
+		if err := os.Rename(part, dest); err != nil {
+			return "", fmt.Errorf("unable to save '%s': %w", dest, err)
+		}
+		return dest, nil
 	}
 
-	if force {
-		if err := os.Rename(part, dest); err != nil {
-			return fmt.Errorf("unable to save '%s': %w", dest, err)
+	// Unlike a rename, a hard link fails when the name is taken, so a file
+	// created after the initial check is never replaced.
+	for n := 0; n <= maxRenameSuffix; n++ {
+		candidate := dest
+		if n > 0 {
+			candidate = numberedPath(dest, n)
 		}
-		return nil
+		err := os.Link(part, candidate)
+		if err == nil {
+			if err := os.Remove(part); err != nil {
+				// The download is complete under candidate, so only the leftover temporary name is affected.
+				logger.Warnf("unable to remove partial file '%s' after download: %v", part, err)
+			}
+			return candidate, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return "", fmt.Errorf("unable to save '%s': %w", candidate, err)
+		}
+		if policy == refuseOnExisting {
+			return "", errAlreadyExists(dest)
+		}
 	}
-	// Unlike a rename, a hard link fails when dest exists, so a file created
-	// after the check at the top is never replaced.
-	if err := os.Link(part, dest); errors.Is(err, fs.ErrExist) {
-		return fmt.Errorf("'%s' already exists: choose another name with --output, or pass --force to replace it", dest)
-	} else if err != nil {
-		return fmt.Errorf("unable to save '%s': %w", dest, err)
-	}
-	if err := os.Remove(part); err != nil {
-		// dest is already complete, so only the leftover temporary name is affected.
-		logger.Warnf("unable to remove partial file '%s' after download: %v", part, err)
-	}
-	return nil
+	return "", fmt.Errorf("unable to save '%s': every numbered name up to (%d) is taken", dest, maxRenameSuffix)
 }
 
 // streamToFile writes the content of file to out and checks it against the
