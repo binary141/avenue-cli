@@ -61,9 +61,12 @@ avenue-cli config get download-dir
 avenue-cli config set download-dir ""
 ```
 
-`login` saves the server URL, the email, and a session token to
-`$XDG_CONFIG_HOME/avenue-cli/config.json` (`~/.config/avenue-cli/config.json`
-by default). The file is created with mode `0600`. The password is never
+`login` saves the server URL, the email, and a session token to the config file.
+Its location follows the OS: `~/.config/avenue-cli/config.json` on Linux (or
+under `$XDG_CONFIG_HOME`), `~/Library/Application Support/avenue-cli/config.json`
+on macOS, and `%AppData%\avenue-cli\config.json` on Windows. On Linux and macOS
+the file is created with mode `0600`. Windows doesn't use that mode, so the file
+is protected by the permissions of your user profile. The password is never
 written to disk.
 
 On a terminal, `upload` and `download` show the percentage of each transfer on

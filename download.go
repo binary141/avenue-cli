@@ -18,7 +18,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/binary141/avenue-cli/logger"
 	"github.com/binary141/avenue/sdk"
 )
 
@@ -191,16 +190,54 @@ func findFile(c *sdk.Client, h http.Header, remotePath string) (sdk.File, error)
 	}
 }
 
+// windowsInvalidChars are characters Windows doesn't allow in file names. They
+// are replaced on every OS, so a download gets the same name wherever it runs.
+const windowsInvalidChars = `<>:"|?*`
+
 // defaultDownloadName is the local file name for a download with no --output.
 // The server's name is reduced to its last element, so it can't point outside
 // the current directory. A backslash is treated as a separator too, since it
-// is one on Windows.
+// is one on Windows. The rest is made valid on Windows as well, so a name
+// saved on one OS can be copied to another.
 func defaultDownloadName(serverName string) (string, error) {
 	name := filepath.Base(strings.ReplaceAll(serverName, `\`, "/"))
 	if name == "." || name == ".." || name == string(filepath.Separator) {
 		return "", fmt.Errorf("the server's file name '%s' can't be used as a local file name; use --output", serverName)
 	}
+
+	name = strings.Map(func(r rune) rune {
+		if r < 0x20 || strings.ContainsRune(windowsInvalidChars, r) {
+			return '_'
+		}
+		return r
+	}, name)
+	// Windows silently drops trailing dots and spaces, so drop them everywhere
+	// to keep the name the same.
+	name = strings.TrimRight(name, ". ")
+	if name == "" {
+		return "", fmt.Errorf("the server's file name '%s' can't be used as a local file name; use --output", serverName)
+	}
+	if isWindowsDeviceName(name) {
+		// CON, NUL and similar names refer to devices on Windows, so they can't be files there.
+		name = "_" + name
+	}
 	return name, nil
+}
+
+// isWindowsDeviceName reports whether name, with or without an extension, is a
+// device name that Windows reserves.
+func isWindowsDeviceName(name string) bool {
+	stem, _, _ := strings.Cut(name, ".")
+	upper := strings.ToUpper(stem)
+	switch upper {
+	case "CON", "PRN", "AUX", "NUL":
+		return true
+	}
+	// COM1 to COM9 and LPT1 to LPT9.
+	if len(upper) == 4 && (strings.HasPrefix(upper, "COM") || strings.HasPrefix(upper, "LPT")) {
+		return upper[3] >= '1' && upper[3] <= '9'
+	}
+	return false
 }
 
 // partialPath is the hidden file a download is written to before it is moved
@@ -287,27 +324,35 @@ func placeDownload(part, dest string, policy onExisting) (string, error) {
 		return dest, nil
 	}
 
-	// Unlike a rename, a hard link fails when the name is taken, so a file
-	// created after the initial check is never replaced.
+	// Claim a name by creating it exclusively, which fails if it is taken, and
+	// then rename the finished file over the empty placeholder. Hard links
+	// would also refuse existing names, but FAT and exFAT drives, common on USB
+	// sticks, don't support them on any OS.
 	for n := 0; n <= maxRenameSuffix; n++ {
 		candidate := dest
 		if n > 0 {
 			candidate = numberedPath(dest, n)
 		}
-		err := os.Link(part, candidate)
-		if err == nil {
-			if err := os.Remove(part); err != nil {
-				// The download is complete under candidate, so only the leftover temporary name is affected.
-				logger.Warnf("unable to remove partial file '%s' after download: %v", part, err)
+		placeholder, err := os.OpenFile(candidate, os.O_WRONLY|os.O_CREATE|os.O_EXCL, downloadFileMode)
+		if errors.Is(err, fs.ErrExist) {
+			if policy == refuseOnExisting {
+				return "", errAlreadyExists(dest)
 			}
-			return candidate, nil
+			continue
 		}
-		if !errors.Is(err, fs.ErrExist) {
+		if err != nil {
 			return "", fmt.Errorf("unable to save '%s': %w", candidate, err)
 		}
-		if policy == refuseOnExisting {
-			return "", errAlreadyExists(dest)
+		if err := placeholder.Close(); err != nil {
+			_ = os.Remove(candidate)
+			return "", fmt.Errorf("unable to save '%s': %w", candidate, err)
 		}
+		// Rename replaces the placeholder on every OS, including Windows.
+		if err := os.Rename(part, candidate); err != nil {
+			_ = os.Remove(candidate)
+			return "", fmt.Errorf("unable to save '%s': %w", candidate, err)
+		}
+		return candidate, nil
 	}
 	return "", fmt.Errorf("unable to save '%s': every numbered name up to (%d) is taken", dest, maxRenameSuffix)
 }

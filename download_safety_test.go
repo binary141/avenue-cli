@@ -180,3 +180,38 @@ func TestDownloadForceWinsOverNoRename(t *testing.T) {
 	}
 	assertFileContent(t, dest, "pdf-bytes")
 }
+
+func TestDefaultDownloadNameIsValidOnEveryOS(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		in      string
+		want    string
+		wantErr bool
+	}{
+		{name: "invalid Windows characters", in: `a:b?*.txt`, want: "a_b__.txt"},
+		{name: "quotes and pipes", in: `say "hi" | run.txt`, want: "say _hi_ _ run.txt"},
+		{name: "control character", in: "bad\x01name.txt", want: "bad_name.txt"},
+		{name: "trailing dot and space", in: "report. ", want: "report"},
+		{name: "reserved device name", in: "CON.txt", want: "_CON.txt"},
+		{name: "reserved device name without extension", in: "lpt9", want: "_lpt9"},
+		{name: "similar but allowed name", in: "COM10.txt", want: "COM10.txt"},
+		{name: "only dots", in: "...", wantErr: true},
+		{name: "only invalid characters and dots", in: `: .`, want: "_"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := defaultDownloadName(tt.in)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("defaultDownloadName(%q) = %q, want an error", tt.in, got)
+				}
+				return
+			}
+			if err != nil || got != tt.want {
+				t.Errorf("defaultDownloadName(%q) = %q, %v; want %q", tt.in, got, err, tt.want)
+			}
+		})
+	}
+}

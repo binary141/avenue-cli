@@ -12,8 +12,11 @@ import (
 func isolateConfigDir(t *testing.T) {
 	t.Helper()
 	home := t.TempDir()
+	// Each OS reads a different variable for its config directory: HOME on
+	// macOS, XDG_CONFIG_HOME on Linux, and APPDATA on Windows.
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
 }
 
 func TestLoadConfigMissingIsNotLoggedIn(t *testing.T) {
