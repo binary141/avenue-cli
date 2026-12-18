@@ -41,14 +41,19 @@ avenue-cli upload report.pdf photo.jpg
 # Upload into a folder by path, e.g. Photos/2026.
 avenue-cli upload --folder Photos/2026 scan.pdf
 
-# Download a file by browsing folders on a terminal. Enter a number to open a
-# folder or download a file, ".." to go up, "q" to cancel.
+# Download by browsing folders on a terminal. Enter a number to open a folder or
+# download a file, ".." to go up, "." to download the current folder as a zip,
+# and "q" to cancel.
 avenue-cli download
 
 # Or download one file by its path. It is saved under its own name in the current
 # directory, or to the path given with -o.
 avenue-cli download Photos/2026/scan.pdf
 avenue-cli download Photos/2026/scan.pdf -o ~/Downloads/scan.pdf
+
+# Download a folder and all its subfolders as one zip, named after the folder
+# (here 2026.zip). A trailing / names a folder, so Photos/2026/ is always a folder.
+avenue-cli download Photos/2026/
 
 # Sign out. This ends the session on the server and clears the local session.
 # Settings are kept.

@@ -50,18 +50,17 @@ func TestBrowseDownloadPicksFileInNestedFolder(t *testing.T) {
 	var out bytes.Buffer
 
 	// 1 opens Photos, 1 opens 2026, 1 picks scan.pdf.
-	item, err := browseDownload(c, h, newPrompter(strings.NewReader("1\n1\n1\n"), &out))
+	chosen, err := browseDownload(c, h, newPrompter(strings.NewReader("1\n1\n1\n"), &out))
 	if err != nil {
 		t.Fatalf("browseDownload: %v", err)
 	}
-	if item.Name != "scan.pdf" || item.UUID != "f-scan" {
-		t.Fatalf("browseDownload chose %+v, want scan.pdf", item)
+	if chosen.name != "scan.pdf" {
+		t.Fatalf("browseDownload chose %q, want scan.pdf", chosen.name)
 	}
 
-	dest := filepath.Join(t.TempDir(), item.Name)
-	file := sdk.File{UUID: item.UUID, Name: item.Name, FileSize: item.FileSize}
-	if _, err := downloadFile(t.Context(), c, h, file, dest, renameOnExisting, newProgress(&out, "", file.FileSize, false)); err != nil {
-		t.Fatalf("downloadFile: %v", err)
+	dest := filepath.Join(t.TempDir(), chosen.name)
+	if _, err := saveTransfer(t.Context(), chosen, dest, renameOnExisting, newProgress(&out, "", chosen.size, false)); err != nil {
+		t.Fatalf("saveTransfer: %v", err)
 	}
 	assertFileContent(t, dest, "pdf-bytes")
 }
@@ -72,12 +71,12 @@ func TestBrowseDownloadGoesUpAndPicksRootFile(t *testing.T) {
 	var out bytes.Buffer
 
 	// Open Photos, go back up, then pick notes.txt, which is now item 2.
-	item, err := browseDownload(sdk.NewClient(srv.URL), authHeader("abc"), newPrompter(strings.NewReader("1\n..\n2\n"), &out))
+	chosen, err := browseDownload(sdk.NewClient(srv.URL), authHeader("abc"), newPrompter(strings.NewReader("1\n..\n2\n"), &out))
 	if err != nil {
 		t.Fatalf("browseDownload: %v", err)
 	}
-	if item.Name != "notes.txt" {
-		t.Errorf("browseDownload chose %q, want notes.txt", item.Name)
+	if chosen.name != "notes.txt" {
+		t.Errorf("browseDownload chose %q, want notes.txt", chosen.name)
 	}
 }
 
@@ -112,12 +111,12 @@ func TestBrowseDownloadInvalidAnswersAreAskedAgain(t *testing.T) {
 	srv := newBrowseServer(t)
 	var out bytes.Buffer
 
-	item, err := browseDownload(sdk.NewClient(srv.URL), authHeader("abc"), newPrompter(strings.NewReader("9\nx\n2\n"), &out))
+	chosen, err := browseDownload(sdk.NewClient(srv.URL), authHeader("abc"), newPrompter(strings.NewReader("9\nx\n2\n"), &out))
 	if err != nil {
 		t.Fatalf("browseDownload: %v", err)
 	}
-	if item.Name != "notes.txt" {
-		t.Errorf("browseDownload chose %q, want notes.txt", item.Name)
+	if chosen.name != "notes.txt" {
+		t.Errorf("browseDownload chose %q, want notes.txt", chosen.name)
 	}
 	if !strings.Contains(out.String(), "enter a number from the list") {
 		t.Errorf("output = %q, want a message for the invalid answers", out.String())
@@ -167,5 +166,56 @@ func TestFormatSize(t *testing.T) {
 		if got := formatSize(tt.n); got != tt.want {
 			t.Errorf("formatSize(%d) = %q, want %q", tt.n, got, tt.want)
 		}
+	}
+}
+
+func TestBrowseDownloadDotChoosesCurrentFolderAsZip(t *testing.T) {
+	t.Parallel()
+	srv := newBrowseServer(t)
+	var out bytes.Buffer
+
+	// 1 opens Photos, 1 opens 2026, '.' chooses that folder.
+	chosen, err := browseDownload(sdk.NewClient(srv.URL), authHeader("abc"), newPrompter(strings.NewReader("1\n1\n.\n"), &out))
+	if err != nil {
+		t.Fatalf("browseDownload: %v", err)
+	}
+	if chosen.name != "2026.zip" {
+		t.Errorf("browseDownload chose %q, want 2026.zip", chosen.name)
+	}
+	if !strings.Contains(out.String(), "'.' to download this folder as a zip") {
+		t.Errorf("menu inside a folder doesn't mention the '.' key:\n%s", out.String())
+	}
+}
+
+func TestBrowseDownloadDotAtRootIsRefusedThenNavigationWorks(t *testing.T) {
+	t.Parallel()
+	srv := newBrowseServer(t)
+	var out bytes.Buffer
+
+	// '.' at the root is refused, then 2 picks notes.txt.
+	chosen, err := browseDownload(sdk.NewClient(srv.URL), authHeader("abc"), newPrompter(strings.NewReader(".\n2\n"), &out))
+	if err != nil {
+		t.Fatalf("browseDownload: %v", err)
+	}
+	if chosen.name != "notes.txt" {
+		t.Errorf("browseDownload chose %q, want notes.txt", chosen.name)
+	}
+	if !strings.Contains(out.String(), "the root folder can't be downloaded") {
+		t.Errorf("output = %q, want a refusal for the root", out.String())
+	}
+}
+
+func TestBrowseDownloadGoUpThenDotChoosesParent(t *testing.T) {
+	t.Parallel()
+	srv := newBrowseServer(t)
+	var out bytes.Buffer
+
+	// Open Photos, open 2026, go back up with '..', then '.' chooses Photos.
+	chosen, err := browseDownload(sdk.NewClient(srv.URL), authHeader("abc"), newPrompter(strings.NewReader("1\n1\n..\n.\n"), &out))
+	if err != nil {
+		t.Fatalf("browseDownload: %v", err)
+	}
+	if chosen.name != "Photos.zip" {
+		t.Errorf("browseDownload chose %q, want Photos.zip", chosen.name)
 	}
 }

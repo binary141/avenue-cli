@@ -22,6 +22,8 @@ type downloadFake struct {
 	content map[string]string
 	// reject answers every request with 401, as an expired session would.
 	reject bool
+	// zips maps a folder UUID to the archive a folder download returns.
+	zips map[string][]byte
 }
 
 func (d *downloadFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -50,6 +52,18 @@ func (d *downloadFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 		_, _ = w.Write([]byte(body))
+		return
+	}
+
+	// Folder downloads are streamed by the server, so no Content-Length is sent.
+	if r.URL.Path == "/v1/files/zip" && r.Method == http.MethodGet {
+		body, found := d.zips[r.URL.Query().Get("folderIds")]
+		if !found {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/zip")
+		_, _ = w.Write(body)
 		return
 	}
 
@@ -146,7 +160,7 @@ func TestDownloadMissingFileFails(t *testing.T) {
 	t.Chdir(t.TempDir())
 
 	_, err := runCLI(t, srv.URL, "download", "nope.txt")
-	if err == nil || !strings.Contains(err.Error(), "no file named 'nope.txt' in '/'") {
+	if err == nil || !strings.Contains(err.Error(), "no file or folder named 'nope.txt' in '/'") {
 		t.Fatalf("download error = %v, want a missing-file error", err)
 	}
 	if _, statErr := os.Stat("nope.txt"); statErr == nil {

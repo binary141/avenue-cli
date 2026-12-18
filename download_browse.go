@@ -15,24 +15,26 @@ import (
 var errDownloadCancelled = errors.New("download cancelled")
 
 // downloadPrompt is shown under the item list. Unlike the upload browser, Enter
-// doesn't pick anything, because a download needs a file to be chosen.
+// doesn't pick anything, because a download needs a choice to be made.
 const downloadPrompt = "Type a number to open a folder or download a file: "
 
-// browseDownload lets the user walk the folder tree and choose one file. Folders
-// are opened by number, '..' goes up, and 'q' cancels. It returns the chosen file.
-func browseDownload(c *sdk.Client, h http.Header, p prompter) (sdk.FolderItem, error) {
+// browseDownload lets the user walk the folder tree and choose what to download.
+// A number opens a folder or chooses a file. '.' chooses the current folder as a
+// zip archive, except at the root, which has no archive. '..' goes up, and 'q'
+// cancels. It returns the chosen download.
+func browseDownload(c *sdk.Client, h http.Header, p prompter) (transfer, error) {
 	trail := []folderRef{{}} // starts at the root; the last entry is the current folder
 	for {
 		here := trail[len(trail)-1]
 		items, err := listItems(c, h, here.ID, "")
 		if err != nil {
-			return sdk.FolderItem{}, err
+			return transfer{}, err
 		}
 		printDownloadMenu(p.out, trail, items)
 
 		answer, err := p.line(downloadPrompt)
 		if err != nil {
-			return sdk.FolderItem{}, err
+			return transfer{}, err
 		}
 		switch answer {
 		case "..":
@@ -41,12 +43,18 @@ func browseDownload(c *sdk.Client, h http.Header, p prompter) (sdk.FolderItem, e
 			}
 			continue
 		case "q":
-			return sdk.FolderItem{}, errDownloadCancelled
+			return transfer{}, errDownloadCancelled
+		case ".":
+			if len(trail) == 1 {
+				_, _ = fmt.Fprintln(p.out, "the root folder can't be downloaded; open a folder first")
+				continue
+			}
+			return folderZipTransfer(c, h, here.ID, here.Name+".zip"), nil
 		}
 
 		n, err := strconv.Atoi(answer)
 		if err != nil || n < 1 || n > len(items) {
-			_, _ = fmt.Fprintln(p.out, "enter a number from the list, '..' or 'q'")
+			_, _ = fmt.Fprintln(p.out, "enter a number from the list, '..', '.' or 'q'")
 			continue
 		}
 		item := items[n-1]
@@ -54,7 +62,7 @@ func browseDownload(c *sdk.Client, h http.Header, p prompter) (sdk.FolderItem, e
 			trail = append(trail, folderRef{ID: item.UUID, Name: item.Name})
 			continue
 		}
-		return item, nil
+		return fileTransfer(c, h, sdk.File{UUID: item.UUID, Name: item.Name, FileSize: item.FileSize, Checksum: item.Checksum}), nil
 	}
 }
 
@@ -76,7 +84,11 @@ func printDownloadMenu(w io.Writer, trail []folderRef, items []sdk.FolderItem) {
 		}
 		_, _ = fmt.Fprintf(w, "  %2d. %s  (%s)\n", i+1, item.Name, formatSize(item.FileSize))
 	}
-	_, _ = fmt.Fprintln(w, "Type '..' to go up or 'q' to cancel.")
+	if len(trail) == 1 {
+		_, _ = fmt.Fprintln(w, "Type '..' to go up or 'q' to cancel.")
+		return
+	}
+	_, _ = fmt.Fprintln(w, "Type '..' to go up, '.' to download this folder as a zip, or 'q' to cancel.")
 }
 
 // formatSize renders a byte count in the largest unit that keeps it under 1024.

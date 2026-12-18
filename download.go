@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -49,9 +50,11 @@ func newDownloadCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "download [path]",
-		Short: "Download one file, by its path such as Photos/2026/scan.pdf, or browse for it",
-		Long: `Download one file from the signed-in account. The path is slash-separated folder
-names from the root, ending with the file name. Without a path, a terminal shows
+		Short: "Download a file, or a folder as a zip archive, by its path, or browse for a file",
+		Long: `Download a file, or a folder as a zip archive, from the signed-in account. The path
+is slash-separated folder names from the root, ending with the file or folder
+name. A folder and its subfolders are saved as one zip named after the folder,
+such as 2026.zip for Photos/2026. A trailing "/" names a folder, as in Photos/2026/. Without a path, a terminal shows
 a file browser: enter a number to open a folder or download a file, ".." to go
 up, and "q" to cancel. The file is saved in the current directory under its own
 name unless --output is given.
@@ -64,24 +67,90 @@ size and checksum, so an interrupted download never looks finished. Ctrl+C
 removes the partial file.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// --force takes precedence over --no-rename when both are given.
-			policy := renameOnExisting
-			if noRename {
-				policy = refuseOnExisting
-			}
-			if force {
-				policy = replaceOnExisting
-			}
+			policy := policyFromFlags(force, noRename)
 			if len(args) == 0 {
 				return runDownloadBrowse(cmd, output, policy)
 			}
 			return runDownload(cmd, args[0], output, policy)
 		},
 	}
-	cmd.Flags().StringVarP(&output, "output", "o", "", "local path to write the file to (default: the file's name in the current directory)")
-	cmd.Flags().BoolVar(&force, "force", false, "replace the local file if it already exists")
-	cmd.Flags().BoolVar(&noRename, "no-rename", false, "fail if the local file already exists, instead of saving under a numbered name")
+	addSaveFlags(cmd, &output, &force, &noRename)
 	return cmd
+}
+
+// addSaveFlags adds the flags that choose where a download is saved and what
+// happens when that file already exists. it is shared by the download commands.
+func addSaveFlags(cmd *cobra.Command, output *string, force, noRename *bool) {
+	cmd.Flags().StringVarP(output, "output", "o", "", "local path to write the file to (default: the file's name in the download directory, or the current directory)")
+	cmd.Flags().BoolVar(force, "force", false, "replace the local file if it already exists")
+	cmd.Flags().BoolVar(noRename, "no-rename", false, "fail if the local file already exists, instead of saving under a numbered name")
+}
+
+// policyFromFlags returns the policy for --force and --no-rename. --force takes
+// precedence when both are given.
+func policyFromFlags(force, noRename bool) onExisting {
+	policy := renameOnExisting
+	if noRename {
+		policy = refuseOnExisting
+	}
+	if force {
+		policy = replaceOnExisting
+	}
+	return policy
+}
+
+// unknownSize is the size of a transfer whose length the server doesn't say in
+// advance. Its size can't be checked, so the finished file is verified another
+// way.
+const unknownSize int64 = -1
+
+// transfer is one download: where its bytes come from, and what they must match.
+type transfer struct {
+	// name is the server's name for the result. It is used for the default local
+	// name and in messages.
+	name string
+	// fetch starts the download. The caller closes the response body.
+	fetch func() (*http.Response, error)
+	// size is the expected byte count, or unknownSize.
+	size int64
+	// checksum is the expected hex SHA-256, or "" when the server gave none.
+	checksum string
+	// verify checks the finished file at a path, or is nil.
+	verify func(path string) error
+}
+
+// fileTransfer is the transfer of one file from the account.
+func fileTransfer(c *sdk.Client, h http.Header, file sdk.File) transfer {
+	return transfer{
+		name:     file.Name,
+		fetch:    func() (*http.Response, error) { return c.DownloadFile(h, file.UUID) },
+		size:     file.FileSize,
+		checksum: file.Checksum,
+	}
+}
+
+// folderZipTransfer is the transfer of a folder and everything in it, as a zip
+// archive named name. The server streams the archive, so its size isn't known
+// in advance, and the finished file is checked as a zip instead.
+func folderZipTransfer(c *sdk.Client, h http.Header, folderID, name string) transfer {
+	return transfer{
+		name: name,
+		fetch: func() (*http.Response, error) {
+			return c.DownloadFilesZip(h, sdk.DownloadFilesZipRequest{FolderIDs: []string{folderID}})
+		},
+		size:   unknownSize,
+		verify: verifyZip,
+	}
+}
+
+// verifyZip reads the archive's central directory. A download cut short before
+// the end of the archive fails here, so an incomplete zip is never saved.
+func verifyZip(path string) error {
+	zr, err := zip.OpenReader(path)
+	if err != nil {
+		return fmt.Errorf("the download is not a complete zip archive: %w", err)
+	}
+	return zr.Close()
 }
 
 func runDownload(cmd *cobra.Command, remotePath, output string, policy onExisting) error {
@@ -92,14 +161,14 @@ func runDownload(cmd *cobra.Command, remotePath, output string, policy onExistin
 	c := sdk.NewClient(cfg.Server)
 	h := authHeader(cfg.SessionID)
 
-	file, err := findFile(c, h, remotePath)
+	t, err := remoteTransfer(c, h, remotePath)
 	if isUnauthorized(err) {
 		return errSessionExpired
 	}
 	if err != nil {
 		return err
 	}
-	return saveFile(cmd, c, h, file, output, policy, cfg.DownloadDir)
+	return saveTo(cmd, t, output, policy, cfg.DownloadDir)
 }
 
 // runDownloadBrowse lets the user pick the file to download from a browser.
@@ -114,24 +183,24 @@ func runDownloadBrowse(cmd *cobra.Command, output string, policy onExisting) err
 	c := sdk.NewClient(cfg.Server)
 	h := authHeader(cfg.SessionID)
 
-	item, err := browseDownload(c, h, newPrompter(cmd.InOrStdin(), cmd.ErrOrStderr()))
+	t, err := browseDownload(c, h, newPrompter(cmd.InOrStdin(), cmd.ErrOrStderr()))
 	if isUnauthorized(err) {
 		return errSessionExpired
 	}
 	if err != nil {
 		return err
 	}
-	return saveFile(cmd, c, h, sdk.File{UUID: item.UUID, Name: item.Name, FileSize: item.FileSize, Checksum: item.Checksum}, output, policy, cfg.DownloadDir)
+	return saveTo(cmd, t, output, policy, cfg.DownloadDir)
 }
 
-// saveFile downloads file to output. When output is "", the file is saved under
-// its own name in dir, or the current directory when dir is "". It reports the
-// name the file was saved under. A terminal on stderr shows the percentage
-// downloaded. Ctrl+C or SIGTERM cancels the download.
-func saveFile(cmd *cobra.Command, c *sdk.Client, h http.Header, file sdk.File, output string, policy onExisting, dir string) error {
+// saveTo downloads t to output. When output is "", it is saved under its default
+// name in dir, or the current directory when dir is "". It reports the name the
+// download was saved under. A terminal on stderr shows progress. Ctrl+C or
+// SIGTERM cancels the download.
+func saveTo(cmd *cobra.Command, t transfer, output string, policy onExisting, dir string) error {
 	dest := output
 	if dest == "" {
-		name, err := defaultDownloadName(file.Name)
+		name, err := defaultDownloadName(t.name)
 		if err != nil {
 			return err
 		}
@@ -141,8 +210,8 @@ func saveFile(cmd *cobra.Command, c *sdk.Client, h http.Header, file sdk.File, o
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	prog := newProgress(cmd.ErrOrStderr(), "downloading "+file.Name, file.FileSize, terminalWriter(cmd.ErrOrStderr()))
-	saved, err := downloadFile(ctx, c, h, file, dest, policy, prog)
+	prog := newProgress(cmd.ErrOrStderr(), "downloading "+t.name, t.size, terminalWriter(cmd.ErrOrStderr()))
+	saved, err := saveTransfer(ctx, t, dest, policy, prog)
 	prog.finish(err == nil)
 	if isUnauthorized(err) {
 		return errSessionExpired
@@ -150,29 +219,66 @@ func saveFile(cmd *cobra.Command, c *sdk.Client, h http.Header, file sdk.File, o
 		return err
 	}
 
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "downloaded %s (%d bytes)\n", saved, file.FileSize)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "downloaded %s (%d bytes)\n", saved, prog.done)
 	return nil
 }
 
-// findFile returns the file at remotePath, a slash-separated path from the root
-// such as "Photos/2026/scan.pdf".
-func findFile(c *sdk.Client, h http.Header, remotePath string) (sdk.File, error) {
+// remoteTransfer returns the transfer for remotePath, a slash-separated path from
+// the root. It names either a file, or a folder that is downloaded as a zip
+// archive. A trailing "/" names a folder. Without one, the path names a file if
+// there is one, and a folder otherwise. A file and a folder with the same name
+// are ambiguous without the trailing "/".
+func remoteTransfer(c *sdk.Client, h http.Header, remotePath string) (transfer, error) {
+	trimmed := strings.Trim(remotePath, "/")
+	if trimmed == "" {
+		return transfer{}, errors.New("a path is required, such as Photos/2026/scan.pdf for a file or Photos/2026/ for a folder")
+	}
 	// Remote paths always use "/", so path is used here rather than filepath.
-	dir, name := path.Split(strings.Trim(remotePath, "/"))
+	dir, name := path.Split(trimmed)
 	dir = strings.TrimSuffix(dir, "/")
-	if name == "" {
-		return sdk.File{}, errors.New("a file path is required, such as Photos/2026/scan.pdf")
-	}
-
-	folderID, err := resolveFolderPath(c, h, dir)
+	parentID, err := resolveFolderPath(c, h, dir)
 	if err != nil {
-		return sdk.File{}, err
+		return transfer{}, err
 	}
 
+	wantFolder := strings.HasSuffix(remotePath, "/")
+	var files []sdk.File
+	if !wantFolder {
+		files, err = exactFiles(c, h, parentID, name)
+		if err != nil {
+			return transfer{}, err
+		}
+	}
+	folders, err := exactFolders(c, h, parentID, name)
+	if err != nil {
+		return transfer{}, err
+	}
+
+	if wantFolder && len(folders) == 0 {
+		return transfer{}, fmt.Errorf("no folder named '%s' in '/%s'", name, dir)
+	}
+	switch {
+	case len(files) == 1 && len(folders) == 0:
+		return fileTransfer(c, h, files[0]), nil
+	case len(files) == 1:
+		return transfer{}, fmt.Errorf("both a file and a folder are named '%s' in '/%s': add a trailing / to download the folder", name, dir)
+	case len(files) > 1:
+		return transfer{}, fmt.Errorf("%d files named '%s' in '/%s'", len(files), name, dir)
+	case len(folders) == 1:
+		return folderZipTransfer(c, h, folders[0].UUID, name+".zip"), nil
+	case len(folders) > 1:
+		return transfer{}, fmt.Errorf("%d folders named '%s' in '/%s'", len(folders), name, dir)
+	default:
+		return transfer{}, fmt.Errorf("no file or folder named '%s' in '/%s'", name, dir)
+	}
+}
+
+// exactFiles returns the files in folderID named exactly name.
+func exactFiles(c *sdk.Client, h http.Header, folderID, name string) ([]sdk.File, error) {
 	// SearchFiles matches by name prefix, so keep only the exact name.
 	matches, err := c.SearchFiles(h, folderID, name)
 	if err != nil {
-		return sdk.File{}, fmt.Errorf("unable to search for '%s': %w", name, err)
+		return nil, fmt.Errorf("unable to search for '%s': %w", name, err)
 	}
 	var exact []sdk.File
 	for _, f := range matches {
@@ -180,14 +286,22 @@ func findFile(c *sdk.Client, h http.Header, remotePath string) (sdk.File, error)
 			exact = append(exact, f)
 		}
 	}
-	switch len(exact) {
-	case 0:
-		return sdk.File{}, fmt.Errorf("no file named '%s' in '/%s'", name, dir)
-	case 1:
-		return exact[0], nil
-	default:
-		return sdk.File{}, fmt.Errorf("%d files named '%s' in '/%s'", len(exact), name, dir)
+	return exact, nil
+}
+
+// exactFolders returns the folders in folderID named exactly name.
+func exactFolders(c *sdk.Client, h http.Header, folderID, name string) ([]sdk.FolderItem, error) {
+	items, err := listItems(c, h, folderID, sdk.FolderItemTypeFolder)
+	if err != nil {
+		return nil, fmt.Errorf("unable to list folders for '%s': %w", name, err)
 	}
+	var exact []sdk.FolderItem
+	for _, f := range items {
+		if f.Name == name {
+			exact = append(exact, f)
+		}
+	}
+	return exact, nil
 }
 
 // windowsInvalidChars are characters Windows doesn't allow in file names. They
@@ -265,12 +379,12 @@ func errAlreadyExists(dest string) error {
 	return fmt.Errorf("'%s' already exists: drop --no-rename to save under a numbered name, or pass --force to replace it", dest)
 }
 
-// downloadFile saves file under dest and returns the name it was saved under,
-// which differs from dest when policy renames an existing file. The content is
-// written to partialPath(dest) first and moved into place only once it is
-// complete and verified, so no saved file is ever partial or corrupt. A failed
-// or cancelled download removes its partial file.
-func downloadFile(ctx context.Context, c *sdk.Client, h http.Header, file sdk.File, dest string, policy onExisting, prog *progress) (string, error) {
+// saveTransfer saves t under dest and returns the name it was saved under, which
+// differs from dest when policy renames an existing file. The content is written
+// to partialPath(dest) first and moved into place only once it is complete and
+// verified, so no saved file is ever partial or corrupt. A failed or cancelled
+// download removes its partial file.
+func saveTransfer(ctx context.Context, t transfer, dest string, policy onExisting, prog *progress) (string, error) {
 	// Checked before downloading, so a refused download doesn't transfer anything.
 	// placeDownload checks again, since the file may appear in the meantime.
 	if policy == refuseOnExisting {
@@ -288,7 +402,7 @@ func downloadFile(ctx context.Context, c *sdk.Client, h http.Header, file sdk.Fi
 		return "", fmt.Errorf("unable to create '%s': %w", part, err)
 	}
 
-	saved, err := writeAndPlace(ctx, c, h, file, out, part, dest, policy, prog)
+	saved, err := writeAndPlace(ctx, t, out, part, dest, policy, prog)
 	if err != nil {
 		// A second Close after a failed one only reports an error, and the
 		// file is removed either way.
@@ -299,10 +413,10 @@ func downloadFile(ctx context.Context, c *sdk.Client, h http.Header, file sdk.Fi
 	return saved, nil
 }
 
-// writeAndPlace streams file into out, makes it durable, and moves it from part
-// to its final name. It takes ownership of out and closes it.
-func writeAndPlace(ctx context.Context, c *sdk.Client, h http.Header, file sdk.File, out *os.File, part, dest string, policy onExisting, prog *progress) (string, error) {
-	if err := streamToFile(ctx, c, h, file, out, prog); err != nil {
+// writeAndPlace streams t into out, checks it, makes it durable, and moves it
+// from part to its final name. It takes ownership of out and closes it.
+func writeAndPlace(ctx context.Context, t transfer, out *os.File, part, dest string, policy onExisting, prog *progress) (string, error) {
+	if err := streamToFile(ctx, t, out, prog); err != nil {
 		return "", err
 	}
 	if err := out.Sync(); err != nil {
@@ -310,6 +424,11 @@ func writeAndPlace(ctx context.Context, c *sdk.Client, h http.Header, file sdk.F
 	}
 	if err := out.Close(); err != nil {
 		return "", fmt.Errorf("unable to save '%s': %w", part, err)
+	}
+	if t.verify != nil {
+		if err := t.verify(part); err != nil {
+			return "", err
+		}
 	}
 	return placeDownload(part, dest, policy)
 }
@@ -357,14 +476,14 @@ func placeDownload(part, dest string, policy onExisting) (string, error) {
 	return "", fmt.Errorf("unable to save '%s': every numbered name up to (%d) is taken", dest, maxRenameSuffix)
 }
 
-// streamToFile writes the content of file to out and checks it against the
-// recorded size and, when the server gave one, its SHA-256. It does not close
-// out. Cancelling ctx, such as with Ctrl+C, stops the transfer.
-func streamToFile(ctx context.Context, c *sdk.Client, h http.Header, file sdk.File, out io.Writer, prog *progress) error {
+// streamToFile writes the content of t to out and checks it against the expected
+// size and, when the server gave one, its SHA-256. It does not close out.
+// Cancelling ctx, such as with Ctrl+C, stops the transfer.
+func streamToFile(ctx context.Context, t transfer, out io.Writer, prog *progress) error {
 	if ctx.Err() != nil {
-		return fmt.Errorf("download of '%s' cancelled", file.Name)
+		return fmt.Errorf("download of '%s' cancelled", t.name)
 	}
-	resp, err := c.DownloadFile(h, file.UUID)
+	resp, err := t.fetch()
 	if err != nil {
 		return err
 	}
@@ -377,17 +496,17 @@ func streamToFile(ctx context.Context, c *sdk.Client, h http.Header, file sdk.Fi
 	hasher := sha256.New()
 	n, err := io.Copy(io.MultiWriter(out, hasher), io.TeeReader(resp.Body, prog))
 	if ctx.Err() != nil {
-		return fmt.Errorf("download of '%s' cancelled", file.Name)
+		return fmt.Errorf("download of '%s' cancelled", t.name)
 	}
 	if err != nil {
-		return fmt.Errorf("unable to write download of '%s': %w", file.Name, err)
+		return fmt.Errorf("unable to write download of '%s': %w", t.name, err)
 	}
-	if n != file.FileSize {
-		return fmt.Errorf("download of '%s' was %d bytes, expected %d", file.Name, n, file.FileSize)
+	if t.size != unknownSize && n != t.size {
+		return fmt.Errorf("download of '%s' was %d bytes, expected %d", t.name, n, t.size)
 	}
-	if file.Checksum != "" {
-		if got := hex.EncodeToString(hasher.Sum(nil)); got != file.Checksum {
-			return fmt.Errorf("download of '%s' does not match the server's checksum: got %s, expected %s", file.Name, got, file.Checksum)
+	if t.checksum != "" {
+		if got := hex.EncodeToString(hasher.Sum(nil)); got != t.checksum {
+			return fmt.Errorf("download of '%s' does not match the server's checksum: got %s, expected %s", t.name, got, t.checksum)
 		}
 	}
 	return nil

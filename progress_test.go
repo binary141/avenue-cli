@@ -112,8 +112,8 @@ func TestDownloadReportsPercentage(t *testing.T) {
 	file := sdk.File{UUID: "f-notes", Name: "notes.txt", FileSize: int64(len("hello notes"))}
 
 	var out bytes.Buffer
-	if _, err := downloadFile(t.Context(), sdk.NewClient(srv.URL), authHeader("abc"), file, dest, renameOnExisting, newProgress(&out, "downloading notes.txt", file.FileSize, true)); err != nil {
-		t.Fatalf("downloadFile: %v", err)
+	if _, err := saveTransfer(t.Context(), fileTransfer(sdk.NewClient(srv.URL), authHeader("abc"), file), dest, renameOnExisting, newProgress(&out, "downloading notes.txt", file.FileSize, true)); err != nil {
+		t.Fatalf("saveTransfer: %v", err)
 	}
 	assertFileContent(t, dest, "hello notes")
 	if !strings.Contains(out.String(), "downloading notes.txt 100%") {

@@ -85,9 +85,9 @@ func TestDownloadCancelledLeavesNothing(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err := downloadFile(ctx, sdk.NewClient(srv.URL), authHeader("abc"), file, dest, renameOnExisting, newProgress(os.Stderr, "", file.FileSize, false))
+	_, err := saveTransfer(ctx, fileTransfer(sdk.NewClient(srv.URL), authHeader("abc"), file), dest, renameOnExisting, newProgress(os.Stderr, "", file.FileSize, false))
 	if err == nil || !strings.Contains(err.Error(), "cancelled") {
-		t.Fatalf("downloadFile error = %v, want a cancelled error", err)
+		t.Fatalf("saveTransfer error = %v, want a cancelled error", err)
 	}
 	for _, p := range []string{dest, partialPath(dest)} {
 		if _, statErr := os.Stat(p); !errors.Is(statErr, os.ErrNotExist) {
