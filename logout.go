@@ -6,8 +6,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"avenue-cli/logger"
-	"avenue/backend/sdk"
+	"github.com/binary141/avenue-cli/logger"
+	"github.com/binary141/avenue/sdk"
 )
 
 func newLogoutCmd() *cobra.Command {

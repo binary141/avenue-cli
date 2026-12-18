@@ -1,28 +1,45 @@
 # avenue-cli
 
-A command-line client for [Avenue](../avenue). It uses the Avenue Go SDK
-(`../avenue/sdk`) for every API call.
+A command-line client for [Avenue](https://github.com/binary141/avenue) file
+storage. It uploads files to the root folder of your account.
 
-## Build
+## Install
 
-Avenue is pulled in from the local checkout at `../avenue` (see the `replace`
-in `go.mod`), so that checkout must sit next to this repo.
+Requires the Go version in `go.mod` (1.27.4 or newer).
 
 ```sh
+go install github.com/binary141/avenue-cli@latest
+```
+
+This puts `avenue-cli` in `$(go env GOBIN)`, or in `$(go env GOPATH)/bin` when
+`GOBIN` is unset. Make sure that directory is on your `PATH`.
+
+To build from a clone instead:
+
+```sh
+git clone https://github.com/binary141/avenue-cli.git
+cd avenue-cli
 go build -o avenue-cli .
 ```
 
 ## Usage
 
 ```sh
-# Sign in. The password is prompted for and never saved.
-./avenue-cli login --server https://avenue.example.com --email you@example.com
+# Sign in. Anything not given as a flag is prompted for, and the password is
+# typed without echo and never saved.
+avenue-cli login
+
+# Or pass the values as flags. A server URL without a scheme uses https.
+avenue-cli login --server avenue.example.com --email you@example.com
+
+# For a server that only speaks http, add --http.
+avenue-cli login --server localhost:8080 --http
 
 # Upload one or more files to the root folder.
-./avenue-cli upload report.pdf photo.jpg
+avenue-cli upload report.pdf photo.jpg
 
 # Sign out. This ends the session on the server and deletes the local copy.
-./avenue-cli logout
+avenue-cli logout
 ```
 
 `login` saves the server URL, the email, and a session token to

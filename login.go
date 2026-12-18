@@ -14,7 +14,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
-	"avenue/backend/sdk"
+	"github.com/binary141/avenue/sdk"
 )
 
 // loginTimeout bounds the sign-in request. Uploads have no overall timeout

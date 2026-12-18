@@ -9,7 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"avenue/backend/sdk"
+	"github.com/binary141/avenue/sdk"
 )
 
 const (

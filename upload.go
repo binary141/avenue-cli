@@ -9,7 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"avenue/backend/sdk"
+	"github.com/binary141/avenue/sdk"
 )
 
 // errSessionExpired tells the user to sign in again. The server rejected the
