@@ -183,3 +183,29 @@ func TestUploadRequiresLogin(t *testing.T) {
 		t.Fatalf("upload error = %v, want errNotLoggedIn", err)
 	}
 }
+
+func TestUploadMultipleFilesInOneCommand(t *testing.T) {
+	fake := &fakeAvenue{}
+	srv := httptest.NewServer(fake)
+	t.Cleanup(srv.Close)
+
+	dir := t.TempDir()
+	var paths []string
+	for _, name := range []string{"a.txt", "b.txt", "c.txt"} {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(name), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		paths = append(paths, p)
+	}
+
+	out, err := runCLI(t, srv.URL, append([]string{"upload"}, paths...)...)
+	if err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+	for _, name := range []string{"a.txt", "b.txt", "c.txt"} {
+		if !strings.Contains(out, "uploaded "+name+" ") {
+			t.Errorf("stdout = %q, want an uploaded line for %s", out, name)
+		}
+	}
+}
