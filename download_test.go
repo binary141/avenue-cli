@@ -78,17 +78,21 @@ func parseSearchPath(p string) (folderID, prefix string, ok bool) {
 //	/Photos/2026/scan.pdf      "pdf-bytes"
 //	/Photos/2026/scan.pdf.old  "old scan"   (shares the "scan.pdf" prefix)
 //	/Photos/2026/short.txt     recorded as 99 bytes but only 3 are served
+//	/Photos/2026/bad.txt       right size, but the recorded checksum is of other content
+//
+// notes.txt and scan.pdf record their real checksums.
 func newDownloadServer(t *testing.T) (*httptest.Server, *downloadFake) {
 	t.Helper()
 	fake := &downloadFake{
 		files: map[string][]sdk.File{
 			"": {
-				{UUID: "f-notes", Name: "notes.txt", FileSize: int64(len("hello notes"))},
+				{UUID: "f-notes", Name: "notes.txt", FileSize: int64(len("hello notes")), Checksum: sha256Hex("hello notes")},
 			},
 			"p1b": {
-				{UUID: "f-scan", Name: "scan.pdf", FileSize: int64(len("pdf-bytes"))},
+				{UUID: "f-scan", Name: "scan.pdf", FileSize: int64(len("pdf-bytes")), Checksum: sha256Hex("pdf-bytes")},
 				{UUID: "f-old", Name: "scan.pdf.old", FileSize: int64(len("old scan"))},
 				{UUID: "f-short", Name: "short.txt", FileSize: 99},
+				{UUID: "f-bad", Name: "bad.txt", FileSize: 3, Checksum: sha256Hex("not abc")},
 			},
 		},
 		content: map[string]string{
@@ -96,6 +100,7 @@ func newDownloadServer(t *testing.T) (*httptest.Server, *downloadFake) {
 			"f-scan":  "pdf-bytes",
 			"f-old":   "old scan",
 			"f-short": "abc",
+			"f-bad":   "abc",
 		},
 	}
 	tree := &folderTree{children: map[string][]sdk.FolderItem{

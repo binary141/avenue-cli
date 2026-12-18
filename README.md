@@ -63,7 +63,13 @@ On a terminal, `upload` and `download` show the percentage of each transfer on
 stderr. Output that isn't a terminal, such as a pipe, has no progress lines.
 
 If the session expires or is revoked, `upload` and `download` stop and ask you to
-run `login` again. `download` never overwrites an existing local file.
+run `login` again. `download` never overwrites an existing local file unless you
+pass `--force`.
+
+A download is written to a hidden `.name.part` file beside its destination and
+renamed into place only after its size and checksum match the server's. Ctrl+C
+removes the partial file. If a crash leaves one behind, `download` refuses to
+start until you delete it. Downloads don't resume yet.
 
 ## Test
 
