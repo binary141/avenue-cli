@@ -17,18 +17,30 @@ import (
 var errSessionExpired = errors.New("the saved session is no longer valid: run 'avenue-cli login' again")
 
 func newUploadCmd() *cobra.Command {
-	return &cobra.Command{
+	var folderPath string
+
+	cmd := &cobra.Command{
 		Use:   "upload <file>...",
-		Short: "Upload files to the root folder",
-		Long: `Upload one or more files to the root folder of the signed-in account.
-Each file keeps its base name. Files are uploaded in chunks, so large files are
-supported. Directories and other non-regular files are not uploaded.`,
+		Short: "Upload files to a folder, the root folder by default",
+		Long: `Upload one or more files to a folder of the signed-in account. Each file keeps
+its base name. Files are uploaded in chunks, so large files are supported.
+Directories and other non-regular files are not uploaded.
+
+Pick the destination with --folder, a slash-separated path of folder names such
+as "Photos/2026". Without --folder, a terminal shows a folder browser: enter a
+number to open a folder, ".." to go up, "." or Enter to upload into the folder
+shown, and "q" to cancel. Without a terminal (a script or piped input), files go
+to the root folder.`,
 		Args: cobra.MinimumNArgs(1),
-		RunE: runUpload,
+		RunE: func(cmd *cobra.Command, paths []string) error {
+			return runUpload(cmd, folderPath, paths)
+		},
 	}
+	cmd.Flags().StringVar(&folderPath, "folder", "", "destination folder path, e.g. Photos/2026 (default: browse on a terminal, otherwise the root folder)")
+	return cmd
 }
 
-func runUpload(cmd *cobra.Command, paths []string) error {
+func runUpload(cmd *cobra.Command, folderPath string, paths []string) error {
 	cfg, err := loadConfig()
 	if err != nil {
 		return err
@@ -36,9 +48,17 @@ func runUpload(cmd *cobra.Command, paths []string) error {
 	c := sdk.NewClient(cfg.Server)
 	h := authHeader(cfg.SessionID)
 
+	parent, err := chooseFolder(cmd, c, h, folderPath)
+	if isUnauthorized(err) {
+		return errSessionExpired
+	}
+	if err != nil {
+		return err
+	}
+
 	failed := 0
 	for _, p := range paths {
-		f, err := uploadFile(c, h, p)
+		f, err := uploadFile(c, h, p, parent)
 		if isUnauthorized(err) {
 			return errSessionExpired
 		}
@@ -56,9 +76,9 @@ func runUpload(cmd *cobra.Command, paths []string) error {
 	return nil
 }
 
-// uploadFile sends the file at path to the root folder. The server records it
-// under its base name.
-func uploadFile(c *sdk.Client, h http.Header, path string) (sdk.File, error) {
+// uploadFile sends the file at path into the folder parent, a folder UUID, or
+// "" for the root folder. The server records it under its base name.
+func uploadFile(c *sdk.Client, h http.Header, path, parent string) (sdk.File, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return sdk.File{}, err
@@ -73,6 +93,5 @@ func uploadFile(c *sdk.Client, h http.Header, path string) (sdk.File, error) {
 		return sdk.File{}, errors.New("not a regular file")
 	}
 
-	// An empty parent is the root folder.
-	return c.UploadFileChunked(h, filepath.Base(path), f, info.Size(), "")
+	return c.UploadFileChunked(h, filepath.Base(path), f, info.Size(), parent)
 }

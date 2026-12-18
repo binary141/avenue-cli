@@ -89,6 +89,9 @@ func runCLI(t *testing.T, server string, args ...string) (string, error) {
 	cmd := newRootCmd()
 	cmd.SetOut(&out)
 	cmd.SetErr(io.Discard)
+	// Empty stdin keeps the folder browser off, so uploads go to the root
+	// folder unless a test passes --folder.
+	cmd.SetIn(strings.NewReader(""))
 	cmd.SetArgs(args)
 	err := cmd.Execute()
 	return out.String(), err
